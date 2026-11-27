@@ -11,13 +11,11 @@ const quadVertex = `varying vec2 vUv; void main(){vUv=uv;gl_Position=vec4(positi
 const u = value => ({ value });
 const color = hex => new THREE.Color(hex);
 
-export async function createHeroScene(host, { onReady, onError, onProgress, reducedMotion, waitForReveal = false }) {
+export async function createHeroScene(host, { onReady, onError, reducedMotion, signal }) {
   const fluidPointer=createFluidPointer();
   let fluid,papers;
   let disposed = false, raf, elapsed = 0, last = performance.now(), pulse = 0;
-  let revealed = !waitForReveal;
   let firstFrame = true;
-  function reveal() { revealed = true; }
   const renderer = new THREE.WebGLRenderer({antialias:true,alpha:false,powerPreference:'high-performance'});
   renderer.setPixelRatio(Math.min(devicePixelRatio,2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -31,11 +29,11 @@ export async function createHeroScene(host, { onReady, onError, onProgress, redu
   const pointer = new THREE.Vector2(.5,.5), smooth = new THREE.Vector2(.5,.5);
   const resolution = new THREE.Vector2(1,1);
   let width=1,height=1,mobile=false,dark=false, nextSticker=5;
-  let loadedAssets=0;
-  const track=promise=>promise.then(value=>{onProgress?.(Math.min(.94,++loadedAssets/30));return value;});
-  const fetchText = name => track(fetch(base+name).then(r=>{if(!r.ok)throw Error('Asset unavailable: '+name);return r.text()}));
+  const fetchText = name => fetch(base + name, { signal }).then(response => {
+    if (!response.ok) throw Error('Asset unavailable: ' + name);
+    return response.text();
+  });
   const loader = new GLTFLoader();
-  const loadModel=url=>track(loader.loadAsync(url));
   const resources = [];
   const targets = [0,1].map(()=>new THREE.WebGLRenderTarget(1,1,{depthBuffer:false}));
   const refraction = new THREE.WebGLRenderTarget(1,1,{depthBuffer:true});
@@ -62,7 +60,13 @@ export async function createHeroScene(host, { onReady, onError, onProgress, redu
     stickers.forEach(s=>s.mesh.scale.copy(s.baseScale).multiplyScalar(mobile?.45:1));
     passes.forEach((pass,i)=>{if(pass.uniforms.uTrackMouse)pass.uniforms.uTrackMouse.value=+!mobile; if(pass.uniforms.uPos)pass.uniforms.uPos.value=mobile?new THREE.Vector2(.5,-.1):(i<3?smooth:new THREE.Vector2(.5,i===4?-.1:.5));});
     if(hello){const worldWidth=2*Math.tan(THREE.MathUtils.degToRad(20))*20*camera.aspect;hello.scale.setScalar(mobile?Math.min(19,worldWidth/.80):23.1);hello.position.set(-.1,0,2);}
-    if(contactModel){const worldWidth=2*Math.tan(THREE.MathUtils.degToRad(20))*20*camera.aspect;contactModel.scale.setScalar(mobile?Math.min(19,worldWidth/.85):19);contactModel.position.z=mobile?2:0;}
+    if (contactModel) {
+      contactModel.position.z = mobile ? 2 : 0;
+      const depth = camera.position.z - contactModel.position.z;
+      const viewWidth = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * depth * camera.aspect;
+      const bounds = contactModel.geometry.boundingBox;
+      contactModel.scale.setScalar(Math.min(19, viewWidth * .86 / (bounds.max.x - bounds.min.x)));
+    }
     if(arrow){const worldWidth=2*Math.tan(THREE.MathUtils.degToRad(20))*25*camera.aspect;arrow.position.set(mobile?worldWidth*.36:11.6,mobile?-2.5:-4.2,-3);arrow.scale.setScalar(mobile?.05:.1);}
   }
   function material(shader, extra={}){
@@ -103,9 +107,9 @@ export async function createHeroScene(host, { onReady, onError, onProgress, redu
   function leave(){pointer.set(.5,.5);fluidPointer.leave();}
   function click(e){if(e.target.closest('button,a,input'))return;pulse=1;spawn(9);}
   const observer=new ResizeObserver(resize);observer.observe(host);
-  host.parentElement.addEventListener('pointermove',move);host.parentElement.addEventListener('pointerleave',leave);host.parentElement.addEventListener('pointerdown',click);
-  const tunnelEl=document.querySelector('#purpose'),contactEl=document.querySelector('#contact');
   const root=host.parentElement;
+  root.addEventListener('pointermove',move);root.addEventListener('pointerleave',leave);root.addEventListener('pointerdown',click);
+  const tunnelEl=root.querySelector('#purpose'),contactEl=root.querySelector('#contact');
   // Original 4 CSS-pixel dot lattice: radius grows with scroll, joining into paper.
   const flat=material(`
     uniform vec3 uColor;
@@ -125,11 +129,27 @@ export async function createHeroScene(host, { onReady, onError, onProgress, redu
     }`,{uColor:u(color('#faf9f6')),uAlpha:u(0),uResolution:u(new THREE.Vector2(1,1))});flat.transparent=true;flat.blending=THREE.NormalBlending;
   const whiteSheet=new THREE.Mesh(new THREE.PlaneGeometry(2,2),flat);whiteSheet.frustumCulled=false;whiteSheet.renderOrder=-90;scene.add(whiteSheet);resources.push(whiteSheet.geometry);
   let tunnelMat, tunnelMesh,arrowStripe;
+  signal.addEventListener('abort', dispose, {once:true});
   try{
     fluid=await createFluidEffect(renderer);
-    const [vs,fs,...results]=await Promise.all([fetchText('glass.vert'),fetchText('glass.frag?v=jelly-hello-4'),...Array.from({length:6},(_,i)=>fetchText(`background-${i}.frag`)),loadModel(base+'hello.gltf'),loadModel(base+'cursor.glb'),...Array.from({length:12},(_,i)=>track(new THREE.TextureLoader().loadAsync(base+`s_${String(i+1).padStart(2,'0')}.png`))),fetchText('flare.frag'),fetchText('composite.frag')]);
-    if(disposed)return;
-    const shaders=results.slice(0,6),helloGltf=results[6],arrowGltf=results[7];stickerTextures=results.slice(8,20);stickerTextures.forEach(t=>{t.colorSpace=THREE.SRGBColorSpace;resources.push(t);});
+    if (disposed) {
+      fluid.dispose();
+      return;
+    }
+    const textureLoader = new THREE.TextureLoader();
+    const [vs, fs, shaders, helloGltf, arrowGltf, textures, flareShader, compositeShader,
+      footerGltf, tunnelShader, arrowVs, arrowFs] = await Promise.all([
+      fetchText('glass.vert'), fetchText('glass.frag?v=jelly-hello-4'),
+      Promise.all(Array.from({length:6}, (_, i) => fetchText(`background-${i}.frag`))),
+      loader.loadAsync(base+'hello.gltf'), loader.loadAsync(base+'cursor.glb'),
+      Promise.all(Array.from({length:12}, (_, i) => textureLoader.loadAsync(base+`s_${String(i+1).padStart(2,'0')}.png`))),
+      fetchText('flare.frag'), fetchText('composite.frag'),
+      loader.loadAsync(base+'model/thanks.glb'), fetchText('tunnel.frag'),
+      fetchText('arrow-transition.vert'), fetchText('arrow-transition.frag'),
+    ]);
+    if (disposed) return;
+    stickerTextures=textures;
+    stickerTextures.forEach(t=>{t.colorSpace=THREE.SRGBColorSpace;resources.push(t);});
     passes=[
       material(shaders[0],{uRadius:u(.354),uFalloff:u(1),uMix:u(1),uDisplace:u(0),uSkew:u(.54),uAngle:u(0),uEdgeIntensity:u(-.16),uVignetteColor:u(color('#6196ff')),uClearColor:u(color('#ffead6'))}),
       material(shaders[1],{uRadius:u(.25),uAngle:u(.1),uPhase:u(0),uMix:u(.5),uPinch:u(0)}),
@@ -158,15 +178,12 @@ export async function createHeroScene(host, { onReady, onError, onProgress, redu
     hello=new THREE.Mesh(helloGeometry,helloMaterial);
     scene.add(hello);
     const ag=merged(arrowGltf);arrow=new THREE.Mesh(ag,glass(ag,vs,fs,true));arrow.renderOrder=12;scene.add(arrow);
-    flareMaterial=material(results[20].replace(/#include\s+<colorspace_fragment>/g,''),{tDiffuse:u(fullTarget.texture),uResolution:u(new THREE.Vector2()),uEnabled:u(1),uIntensity:u(.7),uThreshold:u(.99),uStreakScale:u(8),uHotspotPower:u(32),uGate:u(.88),uStarRays:u(6),uTailColor:u(color("#ffa300"))});
-    compositeMaterial=material(results[21],{tBase:u(fullTarget.texture),tFlare:u(flareTarget.texture)});
-    const [footerGltf,tunnelShader]=await Promise.all([loadModel(base+'model/cnt.gltf'),fetchText('tunnel.frag')]);
+    flareMaterial=material(flareShader.replace(/#include\s+<colorspace_fragment>/g,''),{tDiffuse:u(fullTarget.texture),uResolution:u(new THREE.Vector2()),uEnabled:u(1),uIntensity:u(.7),uThreshold:u(.99),uStreakScale:u(8),uHotspotPower:u(32),uGate:u(.88),uStarRays:u(6),uTailColor:u(color("#ffa300"))});
+    compositeMaterial=material(compositeShader,{tBase:u(fullTarget.texture),tFlare:u(flareTarget.texture)});
     const cg=merged(footerGltf);contactModel=new THREE.Mesh(cg,glass(cg,vs,fs,false));contactModel.material.userData.isContact=true;contactModel.position.z=2;scene.add(contactModel);
     tunnelMat=material(tunnelShader,{iResolution:u(new THREE.Vector3()),iTime:u(0),uScrollDuration:u(2),uStripeColorA:u(color('#009dff')),uStripeColorB:u(color('#64c3ff')),uOpacity:u(0),uStageOpacity:u(0)});tunnelMat.transparent=true;tunnelMat.blending=THREE.NormalBlending;
     tunnelMesh=new THREE.Mesh(new THREE.PlaneGeometry(2,2),tunnelMat);tunnelMesh.frustumCulled=false;tunnelMesh.renderOrder=-80;scene.add(tunnelMesh);resources.push(tunnelMesh.geometry);
-    const [arrowVs,arrowFs]=await Promise.all([fetchText('arrow-transition.vert'),fetchText('arrow-transition.frag')]);
     arrowStripe=new THREE.ShaderMaterial({vertexShader:arrowVs,fragmentShader:arrowFs,transparent:true,depthWrite:false,side:THREE.DoubleSide,toneMapped:false,uniforms:{iResolution:u(new THREE.Vector3()),iTime:u(0),uScrollDuration:u(2),uAccentColor:u(color('#009dff')),uStripeColorA:u(color('#009dff')),uStripeColorB:u(color('#64c3ff')),uStripeReveal:u(0),uOpacity:u(1),uLight:u(new THREE.Vector3(4,9,.5)),uShininess:u(120),uDiffuseness:u(.1),uSpecularStrength:u(.3),uFresnelPower:u(1),uFresnelStrength:u(.24),uFresnelSideDir:u(new THREE.Vector3(-1,1,-1))}});resources.push(arrowStripe);
-    papers=await createPaperLayers(scene,{reducedMotion});
     setTheme(false);resize();spawn(8,true);
 
     let arrowScale=.1;
@@ -174,9 +191,9 @@ export async function createHeroScene(host, { onReady, onError, onProgress, redu
     const ringEllipses=Array.from(document.querySelectorAll('.tunnel-rings ellipse'));
     function frame(now){
       if(disposed)return;
-      const dt=revealed?Math.min((now-last)/1000,.04):0;last=now;elapsed+=dt;
+      const dt=Math.min((now-last)/1000,.04);last=now;elapsed+=dt;
       smooth.lerp(pointer,1-Math.exp(-dt*5));pulse=Math.max(0,pulse-dt*.7);
-      const entry=reducedMotion?1:Math.min(1,(elapsed+(waitForReveal ? .35 : 0))/1.5),entryEase=1-Math.pow(1-entry,3);
+      const entry=reducedMotion?1:Math.min(1,elapsed/1.5),entryEase=1-Math.pow(1-entry,3);
       const tunnelTop=tunnelEl.offsetTop,contactTop=contactEl.offsetTop;
       const state=scrollState(scrollY,height,tunnelTop,tunnelEl.offsetHeight,contactTop);
       flat.uniforms.uColor.value.copy(color(dark?'#181817':'#faf9f6'));flat.uniforms.uAlpha.value=1-state.glass;
@@ -238,7 +255,7 @@ export async function createHeroScene(host, { onReady, onError, onProgress, redu
         const worldW=2*Math.tan(THREE.MathUtils.degToRad(20))*25*camera.aspect;
         arrow.position.set(mobile?worldW*.36:11.6,(mobile?-2.5:-4.2)+(scrollY/height)*16*.72,-3);arrow.scale.setScalar(mobile?.05:.1);arrow.visible=state.heroExit<1;
       }
-      papers.update(dt,width,height);flareMaterial.uniforms.uIntensity.value=.7*state.glass;
+      papers?.update(dt,width,height);flareMaterial.uniforms.uIntensity.value=.7*state.glass;
       const lightAngle=Math.atan2(-(smooth.y-.5),-(smooth.x-.5));
       glassMaterials.forEach(m=>{m.uniforms.uHeroOptics.value=m.userData.isContact?ease(state.contact):1-state.heroExit;m.uniforms.uOpticsTime.value=reducedMotion?0:elapsed;m.uniforms.uLight.value.set(pointer.distanceTo(new THREE.Vector2(.5,.5))<.03?4:Math.cos(lightAngle)*9.85,pointer.distanceTo(new THREE.Vector2(.5,.5))<.03?9:Math.sin(lightAngle)*9.85,.5);});
       if(!reducedMotion && elapsed>nextSticker){nextSticker=elapsed+4; if(stickers.length<7)spawn(1);}
@@ -254,12 +271,38 @@ export async function createHeroScene(host, { onReady, onError, onProgress, redu
       fluid.render(compositeTarget,{...fluidPointer.sample(now,{width,height,dpr:renderer.getPixelRatio(),mobile,reducedMotion}),heroOptics:Math.max(1-state.heroExit,ease(state.contact))});
       if(firstFrame){
         firstFrame=false;
-        onProgress?.(1);
         onReady();
+        createPaperLayers(scene, { root, reducedMotion, signal }).then(layers => {
+          if (disposed) layers?.dispose();
+          else papers = layers;
+        }).catch(error => {
+          if (!signal.aborted) console.warn('Portfolio images are using their CSS covers.', error);
+        });
       }
       raf=requestAnimationFrame(frame);
     }
     raf=requestAnimationFrame(frame);
-  }catch(error){onError(error);}
-  return {setTheme,reveal,burst:()=>{pulse=1;spawn(9);},dispose(){disposed=true;cancelAnimationFrame(raf);observer.disconnect();host.parentElement.removeEventListener('pointermove',move);host.parentElement.removeEventListener('pointerleave',leave);host.parentElement.removeEventListener('pointerdown',click);stickers.forEach(s=>{s.mesh.geometry.dispose();s.mesh.material.dispose();});papers?.dispose();fluid?.dispose();resources.forEach(r=>r.dispose());quad.geometry.dispose();renderer.dispose();renderer.domElement.remove();}};
+  } catch(error) {
+    dispose();
+    if (!signal.aborted) onError(error);
+    return;
+  }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    signal.removeEventListener('abort', dispose);
+    cancelAnimationFrame(raf);
+    observer.disconnect();
+    root.removeEventListener('pointermove', move);
+    root.removeEventListener('pointerleave', leave);
+    root.removeEventListener('pointerdown', click);
+    stickers.forEach(s => { s.mesh.geometry.dispose(); s.mesh.material.dispose(); });
+    papers?.dispose();
+    fluid?.dispose();
+    resources.forEach(resource => resource.dispose());
+    quad.geometry.dispose();
+    renderer.dispose();
+    renderer.domElement.remove();
+  }
+  return {setTheme, burst:()=>{pulse=1;spawn(9);}, dispose};
 }

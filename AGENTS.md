@@ -23,3 +23,9 @@ Build app UI in `src/`. Keep `.openai/hosting.json`, `worker/index.js`, `scripts
 用户反馈开屏与网站衔接生硬：向上退场叠加遮罩透明度渐隐、ASCII 模糊淡出和首屏从模糊到清晰的过渡，最后再解除加载层。
 
 最新要求：完整移除 CursorGrid 组件及其相关样式和滚动绑定，恢复原有静态网格；底部联系邮箱为 `17600043819@163.com`，删除 TWITTER/X 文案及链接；FIGMA 指向用户提供的个人作品文件 `1lVI4MkkqwQLs94oa63V8n`。
+
+用户已撤销全站玻璃水滴跟随效果，恢复添加该效果之前的鼠标交互。
+
+用户已取消开屏加载，首页内容、导航和滚动应在 3D 资源就绪前即可使用。首屏 hello 与尾屏模型均使用增强前较柔和的玻璃光影和折射。
+
+尾屏后方的蓝色圆管立体字为小写 `thanks`，沿用原玻璃材质和滚动入场动画。前景黑色标题沿用 “LET’S CREATE SOMETHING EXTRAORDINARY”。

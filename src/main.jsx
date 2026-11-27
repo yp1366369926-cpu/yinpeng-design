@@ -26,6 +26,6 @@ function SiteRouter(){
   },[hash,project]);
   if (slug === 'xiaoyun-ip') return <XiaoyunIP/>;
   if (study) return <CaseStudy key={slug} study={study} slug={slug}/>;
-  return <App skipIntro={visitedProject.current || hash === '#selected-work'}/>;
+  return <App/>;
 }
 createRoot(document.getElementById("root")).render(<React.StrictMode><SiteRouter/></React.StrictMode>);
